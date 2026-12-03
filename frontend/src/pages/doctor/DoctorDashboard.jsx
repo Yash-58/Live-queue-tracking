@@ -27,7 +27,11 @@ import {
   Building,
   Building2,
   ShieldCheck,
-  Hospital
+  Hospital,
+  QrCode,
+  Zap,
+  CheckCircle2,
+  Sparkles
 } from 'lucide-react';
 
 export const DoctorDashboard = () => {
@@ -39,11 +43,19 @@ export const DoctorDashboard = () => {
     skipCurrentPatient,
     saveConsultationNotes,
     updateDoctorAvailability,
+    predictSmartWaitTime,
+    checkInAppointmentByQR,
+    prioritizeEmergencyPatient,
+    resetEmergencyPriority,
+    getAppointmentQRCode,
     doctors
   } = useApp();
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [qrScanInput, setQrScanInput] = useState('');
+  const [emergencyModalApt, setEmergencyModalApt] = useState(null);
+  const [emergencyReason, setEmergencyReason] = useState('Acute Chest Pain / Critical Vitals');
 
   // 1. Identify active logged-in doctor
   const currentDoc = doctors.find(
@@ -127,15 +139,24 @@ export const DoctorDashboard = () => {
     return true;
   });
 
-  // Waiting queue strictly for this doctor / hospital
-  const waitingQueueForDoctor = (doctorAppointments.length > 0 ? doctorAppointments : departmentAppointments).filter(
-    a => a.status === 'Waiting'
-  );
+  // Waiting queue strictly for this doctor / hospital (Emergency sorted to front!)
+  const waitingQueueForDoctor = (doctorAppointments.length > 0 ? doctorAppointments : departmentAppointments)
+    .filter(a => a.status === 'Waiting')
+    .sort((a, b) => (a.priority === 'Emergency' ? -1 : b.priority === 'Emergency' ? 1 : 0));
 
-  // Today's Queue list strictly for this hospital
-  const queueToDisplay = (doctorAppointments.length > 0 ? doctorAppointments : departmentAppointments).filter(
-    a => a.status === 'In Consultation' || a.status === 'Waiting'
-  );
+  // Today's Queue list strictly for this hospital (In Consultation first, then Emergency Waiting, then Normal)
+  const queueToDisplay = (doctorAppointments.length > 0 ? doctorAppointments : departmentAppointments)
+    .filter(a => a.status === 'In Consultation' || a.status === 'Waiting')
+    .sort((a, b) => {
+      if (a.status === 'In Consultation') return -1;
+      if (b.status === 'In Consultation') return 1;
+      if (a.priority === 'Emergency' && b.priority !== 'Emergency') return -1;
+      if (a.priority !== 'Emergency' && b.priority === 'Emergency') return 1;
+      return 0;
+    });
+
+  // Dynamic Smart Prediction for this Doctor's entire waiting queue
+  const smartQueuePrediction = predictSmartWaitTime(waitingQueueForDoctor, null, currentDoc.department);
 
   const handleToggleDay = (day) => {
     setAvailabilitySchedule(prev => ({
@@ -405,28 +426,55 @@ export const DoctorDashboard = () => {
                         waitingQueueForDoctor.slice(0, 4).map((apt) => (
                           <div
                             key={apt.id}
-                            className="py-3 flex items-center justify-between hover:bg-slate-50 px-2 rounded-xl transition-colors"
+                            className={`py-3 flex items-center justify-between px-2 rounded-xl transition-colors ${
+                              apt.priority === 'Emergency' ? 'bg-red-50/80 border border-red-200' : 'hover:bg-slate-50'
+                            }`}
                           >
-                            <div className="flex items-center gap-3">
-                              <span className="text-sm font-black text-slate-800 bg-slate-100 px-2.5 py-1 rounded-xl">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className={`text-sm font-black px-2.5 py-1 rounded-xl ${
+                                apt.priority === 'Emergency' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-800'
+                              }`}>
                                 {apt.token}
                               </span>
-                              <div>
-                                <p className="text-xs font-bold text-slate-800">{apt.patientName}</p>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-xs font-bold text-slate-800 truncate">{apt.patientName}</p>
+                                  {apt.priority === 'Emergency' && (
+                                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-600 text-white animate-pulse">
+                                      EMERGENCY
+                                    </span>
+                                  )}
+                                  {apt.checkInStatus === 'Checked-In' && (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                                      ✓ QR Arrived
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="text-[11px] text-slate-400">{apt.time} • {apt.hospital}</span>
                               </div>
                             </div>
 
-                            <button
-                              onClick={() => {
-                                setSelectedPatientRecord(apt);
-                                setActiveTab('patients');
-                              }}
-                              className="text-xs font-semibold text-blue-600 hover:bg-blue-50 px-2.5 py-1 rounded-lg transition-colors flex items-center gap-1"
-                            >
-                              <span>Examine</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                              {apt.priority !== 'Emergency' && (
+                                <button
+                                  onClick={() => setEmergencyModalApt(apt)}
+                                  className="text-[10px] font-bold text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg border border-red-200 transition-colors"
+                                  title="Prioritize as Emergency"
+                                >
+                                  🚨 Prioritize
+                                </button>
+                              )}
+                              <button
+                                onClick={() => {
+                                  setSelectedPatientRecord(apt);
+                                  setActiveTab('patients');
+                                }}
+                                className="text-xs font-semibold text-blue-600 hover:bg-blue-50 px-2.5 py-1 rounded-lg transition-colors flex items-center gap-1"
+                              >
+                                <span>Examine</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         ))
                       )}
@@ -483,6 +531,42 @@ export const DoctorDashboard = () => {
                 </div>
               </div>
 
+              {/* QR-Based Hospital Check-In Scanner Bar + Smart Clearance Estimate */}
+              <div className="mb-6 p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const res = checkInAppointmentByQR(qrScanInput);
+                    if (res.success) setQrScanInput('');
+                  }}
+                  className="flex-1 flex items-center gap-2"
+                >
+                  <div className="relative flex-1">
+                    <QrCode className="w-4 h-4 text-blue-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={qrScanInput}
+                      onChange={(e) => setQrScanInput(e.target.value)}
+                      placeholder="Scan or enter Patient QR Code / Token (e.g. A-24 or MQ-CHK-...)"
+                      className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-blue-700 text-white text-xs font-bold transition-colors whitespace-nowrap"
+                  >
+                    Verify QR Check-In
+                  </button>
+                </form>
+
+                <div className="flex items-center gap-2 text-xs bg-blue-50 text-blue-800 px-3 py-2 rounded-xl border border-blue-200">
+                  <Sparkles className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                  <span>
+                    Smart Queue Clearance: <strong>{smartQueuePrediction.rangeText}</strong> ({smartQueuePrediction.rushLabel})
+                  </span>
+                </div>
+              </div>
+
               <div className="divide-y divide-slate-100">
                 {queueToDisplay.length === 0 ? (
                   <div className="py-12 text-center text-xs text-slate-400">
@@ -491,35 +575,90 @@ export const DoctorDashboard = () => {
                 ) : (
                   queueToDisplay.map((apt) => {
                     const isServing = apt.status === 'In Consultation';
+                    const isEmergency = apt.priority === 'Emergency';
+                    const isCheckedIn = apt.checkInStatus === 'Checked-In';
                     return (
                       <div
                         key={apt.id}
-                        className={`py-4 px-3 flex items-center justify-between rounded-2xl transition-all ${
-                          isServing ? 'bg-blue-50/70 border border-blue-200 shadow-sm' : 'hover:bg-slate-50'
+                        className={`py-4 px-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl transition-all ${
+                          isServing
+                            ? 'bg-blue-50/70 border border-blue-200 shadow-sm'
+                            : isEmergency
+                            ? 'bg-red-50/80 border border-red-200 shadow-sm'
+                            : 'hover:bg-slate-50'
                         }`}
                       >
                         <div className="flex items-center gap-4">
                           <span className={`text-base font-black px-3 py-1.5 rounded-xl ${
-                            isServing ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-800'
+                            isServing
+                              ? 'bg-blue-600 text-white'
+                              : isEmergency
+                              ? 'bg-red-600 text-white'
+                              : 'bg-slate-100 text-slate-800'
                           }`}>
                             {apt.token}
                           </span>
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h4 className="text-sm font-bold text-slate-800">{apt.patientName}</h4>
                               {isServing && (
                                 <span className="text-[10px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">
                                   Currently in Cabin
                                 </span>
                               )}
+                              {isEmergency && (
+                                <span className="text-[10px] font-black text-white bg-red-600 px-2 py-0.5 rounded-full animate-pulse">
+                                  🚨 EMERGENCY PRIORITY
+                                </span>
+                              )}
+                              {isCheckedIn ? (
+                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                  ✓ QR Arrived {apt.checkedInAt ? `(${apt.checkedInAt})` : ''}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                                  Awaiting QR Check-In
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-400 mt-0.5">
-                              {apt.time} • {apt.hospital} ({apt.department})
+                              {apt.time} • {apt.hospital} ({apt.department}) {apt.emergencyReason ? `• ⚠️ ${apt.emergencyReason}` : ''}
                             </p>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!isCheckedIn && (
+                            <button
+                              onClick={() => checkInAppointmentByQR(getAppointmentQRCode(apt))}
+                              className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition-colors flex items-center gap-1"
+                              title="Verify patient arrival via QR"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>Check-In</span>
+                            </button>
+                          )}
+
+                          {!isServing && !isEmergency && (
+                            <button
+                              onClick={() => setEmergencyModalApt(apt)}
+                              className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold transition-colors flex items-center gap-1"
+                              title="Escalate Critical Patient to #1 in Queue"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              <span>Emergency</span>
+                            </button>
+                          )}
+
+                          {!isServing && isEmergency && (
+                            <button
+                              onClick={() => resetEmergencyPriority(apt.id)}
+                              className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold transition-colors"
+                            >
+                              Reset Normal
+                            </button>
+                          )}
+
                           <StatusBadge status={apt.status} />
                           <button
                             onClick={() => {
@@ -923,6 +1062,63 @@ export const DoctorDashboard = () => {
 
         </main>
       </div>
+
+      {/* Emergency Priority Escalation Modal */}
+      {emergencyModalApt && (
+        <Modal
+          isOpen={!!emergencyModalApt}
+          onClose={() => setEmergencyModalApt(null)}
+          title={`🚨 Emergency Triage Escalation — Token ${emergencyModalApt.token}`}
+        >
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-red-50 border border-red-200 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+              <div className="text-xs text-red-900">
+                <p className="font-bold">Prioritize {emergencyModalApt.patientName} to #1 in Queue?</p>
+                <p className="mt-0.5 text-red-700">
+                  This authorized doctor action immediately moves Token <strong>{emergencyModalApt.token}</strong> ahead of normal waiting patients and recalculates Smart Wait Times.
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Clinical Emergency Reason
+              </label>
+              <select
+                value={emergencyReason}
+                onChange={(e) => setEmergencyReason(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800"
+              >
+                <option value="Acute Chest Pain / Critical Vitals">Acute Chest Pain / Critical Vitals</option>
+                <option value="Severe Trauma / Active Bleeding">Severe Trauma / Active Bleeding</option>
+                <option value="Respiratory Distress / Low SpO2">Respiratory Distress / Low SpO2</option>
+                <option value="High Fever / Pediatric Emergency">High Fever / Pediatric Emergency</option>
+                <option value="Post-Op Complication">Post-Op Complication</option>
+              </select>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                onClick={() => {
+                  prioritizeEmergencyPatient(emergencyModalApt.id, emergencyReason);
+                  setEmergencyModalApt(null);
+                }}
+                className="flex-1 py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-md shadow-red-600/20 transition-all flex items-center justify-center gap-1.5"
+              >
+                <Zap className="w-4 h-4" />
+                <span>Confirm Emergency Priority</span>
+              </button>
+              <button
+                onClick={() => setEmergencyModalApt(null)}
+                className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 };

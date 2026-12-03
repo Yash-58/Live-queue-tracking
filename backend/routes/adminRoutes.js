@@ -8,7 +8,9 @@ import {
   addDepartment,
   deleteDepartment,
   getAppointments,
-  getPatients
+  getPatients,
+  getCrowdMonitoring,
+  verifyQRCheckIn
 } from '../controllers/adminController.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { requireVerifiedAdmin } from '../middleware/verifyAdmin.js';
@@ -33,5 +35,7 @@ router.delete('/departments/:id', deleteDepartment);
 
 router.get('/appointments', getAppointments);
 router.get('/patients', getPatients);
+router.get('/crowd-monitoring', getCrowdMonitoring);
+router.post('/checkin-qr', verifyQRCheckIn);
 
 export default router;

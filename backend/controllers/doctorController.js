@@ -123,3 +123,54 @@ export const updateAvailability = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+// @desc    Prioritize critical patient as Emergency (Authorized Doctor)
+// @route   PUT /api/doctor/appointments/:id/priority
+// @access  Doctor
+export const updateAppointmentPriority = async (req, res) => {
+  try {
+    const { priority = 'Emergency', emergencyReason = 'Critical Vitals' } = req.body;
+    const appointment = await Appointment.findByIdAndUpdate(
+      req.params.id,
+      {
+        priority,
+        emergencyReason: priority === 'Emergency' ? emergencyReason : '',
+        prioritizedBy: req.user?.name || 'Attending Doctor'
+      },
+      { new: true }
+    );
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: 'Appointment not found' });
+    }
+    res.json({
+      success: true,
+      message: `Priority updated to ${priority} for token ${appointment.tokenNumber}`,
+      data: appointment
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Verify QR Check-In upon hospital arrival
+// @route   PUT /api/doctor/appointments/:id/checkin
+// @access  Doctor / Admin
+export const checkInAppointmentQR = async (req, res) => {
+  try {
+    const appointment = await Appointment.findByIdAndUpdate(
+      req.params.id,
+      { checkInStatus: 'Checked-In', checkedInAt: new Date() },
+      { new: true }
+    );
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: 'Appointment not found' });
+    }
+    res.json({
+      success: true,
+      message: `QR Check-In verified for ${appointment.patientName} (${appointment.tokenNumber})`,
+      data: appointment
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

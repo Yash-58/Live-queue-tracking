@@ -86,6 +86,24 @@ export const AppProvider = ({ children }) => {
   // Toast notification state
   const [toasts, setToasts] = useState([]);
 
+  // Smart Notification Preferences (Away-from-waiting-room mode)
+  const [smartNotifySettings, setSmartNotifySettings] = useState(() => {
+    return safeGetJSON('mediqueue_smart_notify', {
+      enabled: true,
+      turnThreshold: 2,
+      awayMode: true
+    });
+  });
+
+  useEffect(() => {
+    localStorage.setItem('mediqueue_smart_notify', JSON.stringify(smartNotifySettings));
+  }, [smartNotifySettings]);
+
+  const updateSmartNotifySettings = (updates) => {
+    setSmartNotifySettings(prev => ({ ...prev, ...updates }));
+    addToast('Smart Notification preferences updated!', 'success');
+  };
+
   // Sync to localStorage safely
   useEffect(() => {
     if (currentRole) localStorage.setItem('mediqueue_role', currentRole);
@@ -744,6 +762,229 @@ export const AppProvider = ({ children }) => {
     addToast('Profile updated successfully!', 'success');
   };
 
+  // =========================================================
+  // 1. SMART WAITING TIME PREDICTION ENGINE (Dynamic)
+  // =========================================================
+  const predictSmartWaitTime = (waitingList = [], targetToken = null, departmentName = 'General Medicine') => {
+    const deptBaselines = {
+      Cardiology: 9,
+      Neurology: 10,
+      Orthopedics: 8,
+      'General Medicine': 7,
+      Dental: 8,
+      Physiotherapy: 11
+    };
+    const baseConsultMins = deptBaselines[departmentName] || 8;
+
+    // Time-of-day dynamic rush multiplier
+    const hour = new Date().getHours();
+    let rushMultiplier = 1.0;
+    let rushLabel = 'Normal OPD Flow';
+    if (hour >= 9 && hour <= 13) {
+      rushMultiplier = 1.15;
+      rushLabel = 'Peak Morning OPD Rush (+15%)';
+    } else if (hour >= 16 && hour <= 19) {
+      rushMultiplier = 1.1;
+      rushLabel = 'Evening OPD Rush (+10%)';
+    } else {
+      rushMultiplier = 0.95;
+      rushLabel = 'Off-Peak Fast Flow (-5%)';
+    }
+
+    // Sort waiting list so Emergency patients are ahead of Normal
+    const sorted = [...waitingList].sort((a, b) => {
+      if (a.priority === 'Emergency' && b.priority !== 'Emergency') return -1;
+      if (a.priority !== 'Emergency' && b.priority === 'Emergency') return 1;
+      if (a.priority === 'Senior Citizen' && b.priority === 'Normal') return -1;
+      if (a.priority === 'Normal' && b.priority === 'Senior Citizen') return 1;
+      return 0;
+    });
+
+    const targetIndex = targetToken
+      ? sorted.findIndex(item => item.token === targetToken)
+      : sorted.length;
+
+    const aheadList = targetIndex >= 0 ? sorted.slice(0, targetIndex) : sorted;
+
+    let totalWeightedMins = 0;
+    let emergencyAhead = 0;
+    let checkedInAhead = 0;
+
+    aheadList.forEach((item) => {
+      let itemMins = baseConsultMins;
+      if (item.priority === 'Emergency') {
+        itemMins = baseConsultMins + 4; // Critical cases take longer
+        emergencyAhead += 1;
+      } else if (item.priority === 'Senior Citizen') {
+        itemMins = baseConsultMins + 1;
+      }
+      if (item.checkInStatus === 'Checked-In') {
+        checkedInAhead += 1;
+      } else {
+        // Unarrived online bookings have slight buffer reduction if not yet checked in
+        itemMins *= 0.9;
+      }
+      totalWeightedMins += itemMins;
+    });
+
+    const estimatedMins = Math.round(totalWeightedMins * rushMultiplier);
+    const minRange = Math.max(0, Math.round(estimatedMins * 0.85));
+    const maxRange = Math.max(estimatedMins + 2, Math.round(estimatedMins * 1.18));
+    const confidence = aheadList.length === 0 ? 99 : Math.max(78, 96 - aheadList.length * 2);
+
+    return {
+      estimatedMins,
+      minRange,
+      maxRange,
+      rangeText: estimatedMins === 0 ? 'Next in line (0–3 mins)' : `${minRange}–${maxRange} mins`,
+      confidence,
+      peopleAhead: aheadList.length,
+      emergencyAhead,
+      checkedInAhead,
+      avgConsultMins: baseConsultMins,
+      rushLabel
+    };
+  };
+
+  // =========================================================
+  // 2. QR-BASED HOSPITAL CHECK-IN HELPERS
+  // =========================================================
+  const getAppointmentQRCode = (apt) => {
+    if (!apt) return 'MQ-CHK-DEMO';
+    if (apt.qrCode) return apt.qrCode;
+    const cleanId = String(apt.id || '001').slice(-4).toUpperCase();
+    return `MQ-CHK-${apt.token || 'A00'}-${cleanId}`;
+  };
+
+  const checkInAppointmentByQR = (qrInput) => {
+    const clean = (qrInput || '').trim().toUpperCase();
+    if (!clean) {
+      addToast('Please enter or scan a valid QR Check-In Code or Token.', 'error');
+      return { success: false, message: 'Empty QR code' };
+    }
+
+    const matched = appointments.find(a => {
+      const code = getAppointmentQRCode(a).toUpperCase();
+      return (
+        code === clean ||
+        (a.token || '').toUpperCase() === clean ||
+        (a.id || '').toUpperCase() === clean
+      );
+    });
+
+    if (!matched) {
+      addToast(`No appointment found matching QR/Token "${qrInput}".`, 'error');
+      return { success: false, message: `No matching appointment for "${qrInput}"` };
+    }
+
+    const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setAppointments(prev => prev.map(a =>
+      a.id === matched.id
+        ? { ...a, checkInStatus: 'Checked-In', checkedInAt: timeNow, qrCode: getAppointmentQRCode(a) }
+        : a
+    ));
+
+    addNotification(
+      `QR Check-In Verified: ${matched.token}`,
+      `${matched.patientName} arrived at ${matched.hospital} (${matched.department}) at ${timeNow}.`,
+      'confirmed'
+    );
+    addToast(`QR Verified! ${matched.patientName} (${matched.token}) Checked-In at ${matched.hospital}.`, 'success');
+    return { success: true, appointment: { ...matched, checkInStatus: 'Checked-In', checkedInAt: timeNow } };
+  };
+
+  // =========================================================
+  // 3. SMART TURN-PROXIMITY NOTIFICATIONS
+  // =========================================================
+  const triggerTurnProximityNotifications = (updatedAppointments, threshold = smartNotifySettings.turnThreshold || 2) => {
+    if (!smartNotifySettings.enabled) return;
+
+    const waiting = updatedAppointments
+      .filter(a => a.status === 'Waiting')
+      .sort((a, b) => (a.priority === 'Emergency' ? -1 : b.priority === 'Emergency' ? 1 : 0));
+
+    if (waiting.length > 0) {
+      const nextUp = waiting[0];
+      addNotification(
+        `🚀 Your Turn is Next (${nextUp.token})`,
+        `${nextUp.patientName}, please head to ${nextUp.department} OPD (${nextUp.hospital}) now!`,
+        'serving'
+      );
+    }
+
+    if (waiting.length >= threshold) {
+      const upcoming = waiting[threshold - 1];
+      if (upcoming) {
+        addNotification(
+          `⏰ Smart Alert: ${threshold} Turns Away (${upcoming.token})`,
+          `${upcoming.patientName}, only ${threshold - 1} patient(s) ahead of you. Start moving toward ${upcoming.department} OPD.`,
+          'reminder'
+        );
+      }
+    }
+  };
+
+  // =========================================================
+  // 4. EMERGENCY PRIORITY MANAGEMENT (Authorized Doctors)
+  // =========================================================
+  const prioritizeEmergencyPatient = (appointmentId, reason = 'Critical / Acute Vitals') => {
+    const target = appointments.find(a => a.id === appointmentId);
+    if (!target) return;
+
+    const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const updated = appointments.map(a =>
+      a.id === appointmentId
+        ? {
+            ...a,
+            priority: 'Emergency',
+            emergencyReason: reason,
+            prioritizedBy: currentUser?.name || 'Attending Doctor',
+            prioritizedAt: timeNow
+          }
+        : a
+    );
+
+    // Reorder so Emergency waiting appointments sit at the top of waiting queue
+    const inConsult = updated.filter(a => a.status === 'In Consultation');
+    const emergencyWaiting = updated.filter(a => a.status === 'Waiting' && a.priority === 'Emergency');
+    const otherWaiting = updated.filter(a => a.status === 'Waiting' && a.priority !== 'Emergency');
+    const rest = updated.filter(a => a.status !== 'In Consultation' && a.status !== 'Waiting');
+
+    const reordered = [...inConsult, ...emergencyWaiting, ...otherWaiting, ...rest];
+    setAppointments(reordered);
+
+    setQueueState(prev => {
+      const waitingQueue = [...emergencyWaiting, ...otherWaiting].map(a => ({
+        token: a.token,
+        patientName: a.patientName,
+        status: a.status,
+        priority: a.priority
+      }));
+      return {
+        ...prev,
+        liveQueue: waitingQueue,
+        peopleAhead: Math.max(0, waitingQueue.findIndex(q => q.token === prev.patientToken))
+      };
+    });
+
+    addNotification(
+      `🚨 Emergency Priority: Token ${target.token}`,
+      `${target.patientName} prioritized to #1 in ${target.department} (${target.hospital}). Reason: ${reason}`,
+      'serving'
+    );
+    addToast(`🚨 EMERGENCY: Token ${target.token} (${target.patientName}) moved to front of queue!`, 'warning', 5000);
+  };
+
+  const resetEmergencyPriority = (appointmentId) => {
+    const target = appointments.find(a => a.id === appointmentId);
+    if (!target) return;
+    setAppointments(prev => prev.map(a =>
+      a.id === appointmentId ? { ...a, priority: 'Normal', emergencyReason: '' } : a
+    ));
+    addToast(`Priority reset to Normal for Token ${target.token}.`, 'info');
+  };
+
   // Book Appointment
   const bookAppointment = ({ department, doctorId, date, timeSlot, reason, priority = 'Normal', hospital }) => {
     const doctor = doctors.find(d => d.id === doctorId) || doctors[0];
@@ -752,10 +993,15 @@ export const AppProvider = ({ children }) => {
     const count = appointments.length + 15;
     const prefix = department ? department.charAt(0).toUpperCase() : 'A';
     const token = `${prefix}-${count}`;
+    const aptId = `apt-${Date.now()}`;
+    const qrCode = `MQ-CHK-${token}-${String(aptId).slice(-4).toUpperCase()}`;
 
     const newApt = {
-      id: `apt-${Date.now()}`,
+      id: aptId,
       token,
+      qrCode,
+      checkInStatus: 'Not Arrived',
+      checkedInAt: null,
       patientId: currentUser?.id || 'pat-1',
       patientName: currentUser?.name || 'Rahul Verma',
       patientAge: currentUser?.age || 28,
@@ -850,9 +1096,13 @@ export const AppProvider = ({ children }) => {
         estimatedWaitMins: Math.max(0, remainingQueue.length * (prev?.avgConsultationMins || 8))
       }));
 
-      setAppointments(prev => prev.map(a =>
-        a.token === nextPatient.token ? { ...a, status: 'In Consultation' } : a
-      ));
+      const updatedList = appointments.map(a => {
+        if (currentServing?.token && a.token === currentServing.token) return { ...a, status: 'Completed' };
+        if (a.token === nextPatient.token) return { ...a, status: 'In Consultation' };
+        return a;
+      });
+      setAppointments(updatedList);
+      triggerTurnProximityNotifications(updatedList);
 
       addNotification(`${nextPatient.token} is now being served`, `Patient ${nextPatient.patientName} please proceed to Room 302.`, 'serving');
       addToast(`Consultation completed! Now serving token ${nextPatient.token} (${nextPatient.patientName})`, 'success');
@@ -1014,6 +1264,14 @@ export const AppProvider = ({ children }) => {
         deleteDepartment,
         markAllNotificationsAsRead,
         addNotification,
+        // Roadmap Features: Smart Wait Prediction, QR Check-In, Emergency Priority, Smart Notifications
+        predictSmartWaitTime,
+        getAppointmentQRCode,
+        checkInAppointmentByQR,
+        prioritizeEmergencyPatient,
+        resetEmergencyPriority,
+        smartNotifySettings,
+        updateSmartNotifySettings,
         // Super Admin & 1-to-1 Mapping Exports
         hospitals,
         hospitalAdmins,

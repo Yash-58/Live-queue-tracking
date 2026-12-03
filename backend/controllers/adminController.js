@@ -188,3 +188,82 @@ export const getPatients = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+// @desc    Get Department Crowd & Congestion Monitoring
+// @route   GET /api/admin/crowd-monitoring
+// @access  Verified Hospital Admin only
+export const getCrowdMonitoring = async (req, res) => {
+  try {
+    const [departments, doctors, appointments] = await Promise.all([
+      Department.find({ hospital: req.hospitalId }),
+      Doctor.find({ hospital: req.hospitalId }),
+      Appointment.find({ hospital: req.hospitalId, status: { $in: ['Waiting', 'In Consultation'] } })
+    ]);
+
+    const stats = departments.map((dept) => {
+      const deptWaiting = appointments.filter(
+        a => a.departmentName === dept.name && a.status === 'Waiting'
+      );
+      const deptDocs = doctors.filter(d => d.departmentName === dept.name);
+      const capacity = Math.max(1, deptDocs.length * 4);
+      const loadPercent = Math.min(100, Math.round((deptWaiting.length / capacity) * 100));
+      const congestionStatus =
+        loadPercent >= 75 || deptWaiting.length >= 4
+          ? 'Overcrowded'
+          : loadPercent >= 40 || deptWaiting.length >= 2
+          ? 'Moderate'
+          : 'Normal';
+
+      return {
+        departmentId: dept._id,
+        departmentName: dept.name,
+        waitingCount: deptWaiting.length,
+        doctorsActive: deptDocs.length,
+        capacity,
+        loadPercent,
+        congestionStatus,
+        emergencyCases: deptWaiting.filter(a => a.priority === 'Emergency').length,
+        checkedInCount: deptWaiting.filter(a => a.checkInStatus === 'Checked-In').length
+      };
+    });
+
+    res.json({
+      success: true,
+      overcrowdedCount: stats.filter(s => s.congestionStatus === 'Overcrowded').length,
+      data: stats
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Verify Patient QR Check-In by QR code or Token
+// @route   POST /api/admin/checkin-qr
+// @access  Verified Hospital Admin only
+export const verifyQRCheckIn = async (req, res) => {
+  try {
+    const { qrCode, tokenNumber } = req.body;
+    const query = { hospital: req.hospitalId };
+    if (qrCode) query.qrCode = qrCode;
+    else if (tokenNumber) query.tokenNumber = tokenNumber;
+    else return res.status(400).json({ success: false, message: 'Provide qrCode or tokenNumber' });
+
+    const appointment = await Appointment.findOneAndUpdate(
+      query,
+      { checkInStatus: 'Checked-In', checkedInAt: new Date() },
+      { new: true }
+    );
+
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: 'No matching appointment found' });
+    }
+
+    res.json({
+      success: true,
+      message: `QR Check-In verified for ${appointment.patientName} (${appointment.tokenNumber})`,
+      data: appointment
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

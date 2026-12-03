@@ -16,7 +16,20 @@ export const getLiveQueue = async (req, res) => {
     const activeList = await Appointment.find(query).sort({ createdAt: 1 });
 
     const currentlyServing = activeList.find(a => a.status === 'In Consultation');
-    const waitingQueue = activeList.filter(a => a.status === 'Waiting');
+    const waitingQueue = activeList
+      .filter(a => a.status === 'Waiting')
+      .sort((a, b) => (a.priority === 'Emergency' ? -1 : b.priority === 'Emergency' ? 1 : 0));
+
+    // Dynamic Smart Waiting Time Prediction
+    const hour = new Date().getHours();
+    const rushMultiplier = hour >= 9 && hour <= 13 ? 1.15 : hour >= 16 && hour <= 19 ? 1.1 : 0.95;
+    let totalWeightedMins = 0;
+    waitingQueue.forEach(item => {
+      let base = item.priority === 'Emergency' ? 12 : item.priority === 'Senior Citizen' ? 9 : 8;
+      if (item.checkInStatus !== 'Checked-In') base *= 0.9;
+      totalWeightedMins += base;
+    });
+    const predictedWaitMins = Math.round(totalWeightedMins * rushMultiplier);
 
     res.json({
       success: true,
@@ -30,12 +43,15 @@ export const getLiveQueue = async (req, res) => {
             }
           : { token: 'None', patientName: 'Waiting to start' },
         peopleAhead: waitingQueue.length,
-        estimatedWaitTime: `${waitingQueue.length * 8} mins`,
+        estimatedWaitTime: `${predictedWaitMins} mins`,
+        predictedWaitRange: `${Math.max(0, Math.round(predictedWaitMins * 0.85))}–${Math.max(predictedWaitMins + 2, Math.round(predictedWaitMins * 1.18))} mins`,
         liveQueue: waitingQueue.map(item => ({
           token: item.tokenNumber,
           patientName: item.patientName,
           status: item.status,
-          priority: item.priority
+          priority: item.priority,
+          checkInStatus: item.checkInStatus || 'Not Arrived',
+          qrCode: item.qrCode
         }))
       }
     });

@@ -25,9 +25,12 @@ export const bookAppointment = async (req, res) => {
     });
     const prefix = department.name.charAt(0).toUpperCase();
     const tokenNumber = `${prefix}-${countToday + 1}`;
+    const qrCode = `MQ-CHK-${tokenNumber}-${Date.now().toString().slice(-4)}`;
 
     const appointment = await Appointment.create({
       tokenNumber,
+      qrCode,
+      checkInStatus: 'Not Arrived',
       patient: req.user._id,
       patientName: req.user.name,
       patientPhone: req.user.phone || '+91 98765 43210',

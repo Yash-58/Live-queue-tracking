@@ -4,6 +4,7 @@ import { Sidebar } from '../../components/common/Sidebar';
 import { Navbar } from '../../components/common/Navbar';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { Modal } from '../../components/common/Modal';
+import { QRCodePass } from '../../components/common/QRCodePass';
 import {
   Calendar,
   Clock,
@@ -57,6 +58,11 @@ export const PatientDashboard = () => {
     bookAppointment,
     cancelAppointment,
     markAllNotificationsAsRead,
+    predictSmartWaitTime,
+    getAppointmentQRCode,
+    checkInAppointmentByQR,
+    smartNotifySettings,
+    updateSmartNotifySettings,
     logout
   } = useApp();
 
@@ -163,12 +169,13 @@ export const PatientDashboard = () => {
 
   const waitingListInHospital = currentHospitalQueue.filter(a => a.status === 'Waiting');
 
-  // Calculate people ahead of this patient's token in that specific hospital queue
-  const myTokenIndex = activeTrackedApt
-    ? waitingListInHospital.findIndex(a => a.token === activeTrackedApt.token)
-    : -1;
-  const peopleAheadCount = myTokenIndex >= 0 ? myTokenIndex : 0;
-  const estimatedWaitMins = Math.max(0, peopleAheadCount * 8);
+  // Dynamic Smart Waiting Time Prediction (instead of fixed value)
+  const smartPrediction = activeTrackedApt
+    ? predictSmartWaitTime(waitingListInHospital, activeTrackedApt.token, activeTrackedApt.department)
+    : { estimatedMins: 0, rangeText: '0 mins', confidence: 99, peopleAhead: 0, emergencyAhead: 0, avgConsultMins: 8, rushLabel: 'Normal OPD Flow' };
+
+  const peopleAheadCount = smartPrediction.peopleAhead;
+  const estimatedWaitMins = smartPrediction.estimatedMins;
 
   // Filtered hospitals list for the Registered Hospitals tab
   const filteredHospitals = (hospitals || []).filter(hosp => {
@@ -471,12 +478,35 @@ export const PatientDashboard = () => {
                       </div>
 
                       <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100">
-                        <span className="text-xs text-emerald-700 font-medium">Estimated Wait Time</span>
-                        <p className="text-2xl font-extrabold text-emerald-800 mt-0.5">
-                          {estimatedWaitMins} <span className="text-sm font-semibold">mins</span>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs text-emerald-700 font-medium flex items-center gap-1">
+                            <Sparkles className="w-3 h-3" />
+                            <span>Smart Wait Prediction</span>
+                          </span>
+                          <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full">
+                            {smartPrediction.confidence}% AI
+                          </span>
+                        </div>
+                        <p className="text-xl sm:text-2xl font-extrabold text-emerald-800 mt-0.5">
+                          {smartPrediction.rangeText}
                         </p>
+                        <span className="text-[10px] text-emerald-600 block mt-0.5">{smartPrediction.rushLabel}</span>
                       </div>
                     </div>
+
+                    {activeTrackedApt && (
+                      <div className="mt-4">
+                        <QRCodePass
+                          code={getAppointmentQRCode(activeTrackedApt)}
+                          token={activeTrackedApt.token}
+                          hospital={activeTrackedApt.hospital}
+                          checkInStatus={activeTrackedApt.checkInStatus || 'Not Arrived'}
+                          checkedInAt={activeTrackedApt.checkedInAt}
+                          onSimulateCheckIn={checkInAppointmentByQR}
+                          compact
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="mt-5 p-3 rounded-2xl bg-blue-50/70 border border-blue-100 flex items-center justify-between gap-3 text-xs text-blue-700">
@@ -1108,16 +1138,44 @@ export const PatientDashboard = () => {
                           </div>
 
                           <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-100">
-                            <span className="text-[11px] text-emerald-700 font-medium">Estimated Wait Time</span>
-                            <p className="text-2xl font-black text-emerald-800 mt-0.5">
-                              {estimatedWaitMins} <span className="text-xs font-semibold">mins</span>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] text-emerald-700 font-medium flex items-center gap-1">
+                                <Sparkles className="w-3 h-3" />
+                                <span>Smart Wait Prediction</span>
+                              </span>
+                              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full">
+                                {smartPrediction.confidence}%
+                              </span>
+                            </div>
+                            <p className="text-xl font-black text-emerald-800 mt-0.5">
+                              {smartPrediction.rangeText}
                             </p>
+                            <span className="text-[10px] text-emerald-600 block">{smartPrediction.rushLabel}</span>
                           </div>
                         </div>
+
+                        {/* QR Check-In Pass inside Live Queue */}
+                        {activeTrackedApt && (
+                          <div className="mt-4">
+                            <QRCodePass
+                              code={getAppointmentQRCode(activeTrackedApt)}
+                              token={activeTrackedApt.token}
+                              hospital={activeTrackedApt.hospital}
+                              checkInStatus={activeTrackedApt.checkInStatus || 'Not Arrived'}
+                              checkedInAt={activeTrackedApt.checkedInAt}
+                              onSimulateCheckIn={checkInAppointmentByQR}
+                              compact
+                            />
+                          </div>
+                        )}
                       </div>
 
-                      <div className="mt-6 p-3 rounded-2xl bg-amber-50 border border-amber-200/60 text-xs text-amber-800 font-medium">
-                        ⚡ Please be seated in Waiting Lounge A at {activeTrackedApt?.hospital}. You will be called soon.
+                      <div className="mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-200/60 text-xs text-amber-800 flex items-center justify-between gap-2">
+                        <span className="font-medium">
+                          {smartNotifySettings.awayMode
+                            ? `🔔 Smart Alert Active: Relax outside — we'll notify you ${smartNotifySettings.turnThreshold} turns before Token ${activeTrackedApt?.token}.`
+                            : `⚡ Please be seated in Waiting Lounge A at ${activeTrackedApt?.hospital}.`}
+                        </span>
                       </div>
                     </div>
 
@@ -1309,7 +1367,56 @@ export const PatientDashboard = () => {
           {/* SECTION 6: Notifications                                  */}
           {/* ========================================================= */}
           {activeTab === 'notifications' && (
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-card max-w-3xl mx-auto">
+            <div className="max-w-3xl mx-auto space-y-6">
+              {/* Smart Notification Preferences Card */}
+              <div className="bg-gradient-to-r from-emerald-600 to-teal-700 rounded-3xl p-6 text-white shadow-lg">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-amber-300" />
+                      <span className="text-xs font-bold uppercase tracking-wider text-emerald-100">
+                        Smart Turn-Proximity Alerts
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-extrabold mt-1">No Need to Sit in the Waiting Room</h3>
+                    <p className="text-xs text-emerald-100 mt-0.5">
+                      Receive an automatic alert before your turn so you can wait comfortably in your car, cafeteria, or nearby.
+                    </p>
+                  </div>
+
+                  <button
+                    onClick={() => updateSmartNotifySettings({ awayMode: !smartNotifySettings.awayMode })}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex-shrink-0 ${
+                      smartNotifySettings.awayMode
+                        ? 'bg-amber-400 text-slate-950 shadow-md'
+                        : 'bg-white/20 text-white hover:bg-white/30'
+                    }`}
+                  >
+                    {smartNotifySettings.awayMode ? '🔔 Away Mode: ON' : 'Away Mode: OFF'}
+                  </button>
+                </div>
+
+                <div className="mt-4 pt-4 border-t border-white/20 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <span className="text-emerald-100 font-medium">Notify me when:</span>
+                  <div className="flex items-center gap-2">
+                    {[1, 2, 3, 5].map((turns) => (
+                      <button
+                        key={turns}
+                        onClick={() => updateSmartNotifySettings({ turnThreshold: turns })}
+                        className={`px-3 py-1.5 rounded-lg font-bold transition-all ${
+                          smartNotifySettings.turnThreshold === turns
+                            ? 'bg-white text-emerald-800 shadow-sm'
+                            : 'bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        {turns} {turns === 1 ? 'Turn' : 'Turns'} Ahead (~{turns * 8}m)
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-card">
               <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-4">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">Notifications</h2>
@@ -1356,6 +1463,7 @@ export const PatientDashboard = () => {
                   );
                 })}
               </div>
+            </div>
             </div>
           )}
 
@@ -1703,6 +1811,21 @@ export const PatientDashboard = () => {
                 NHA Verified
               </span>
             </div>
+
+            <QRCodePass
+              code={getAppointmentQRCode(selectedAptDetails)}
+              token={selectedAptDetails.token}
+              hospital={selectedAptDetails.hospital}
+              checkInStatus={selectedAptDetails.checkInStatus || 'Not Arrived'}
+              checkedInAt={selectedAptDetails.checkedInAt}
+              onSimulateCheckIn={(code) => {
+                const res = checkInAppointmentByQR(code);
+                if (res.success && res.appointment) {
+                  setSelectedAptDetails(res.appointment);
+                }
+              }}
+              compact
+            />
 
             <div className="flex gap-2">
               {selectedAptDetails.status === 'Waiting' && (

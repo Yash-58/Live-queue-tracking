@@ -53,6 +53,7 @@ export const Sidebar = ({ role, activeTab, onTabChange, isMobileOpen, onCloseMob
 
   const adminNav = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'crowd-monitor', label: 'Crowd & Dept Monitor', icon: Activity },
     { id: 'doctors', label: 'Doctors', icon: Stethoscope },
     { id: 'departments', label: 'Departments', icon: Building2 },
     { id: 'appointments', label: 'Appointments', icon: CalendarCheck },

@@ -72,8 +72,29 @@ const AppointmentSchema = new mongoose.Schema(
     },
     priority: {
       type: String,
-      enum: ['Normal', 'Emergency'],
+      enum: ['Normal', 'Senior Citizen', 'Emergency'],
       default: 'Normal'
+    },
+    emergencyReason: {
+      type: String,
+      default: ''
+    },
+    prioritizedBy: {
+      type: String,
+      default: ''
+    },
+    qrCode: {
+      type: String,
+      default: ''
+    },
+    checkInStatus: {
+      type: String,
+      enum: ['Not Arrived', 'Checked-In'],
+      default: 'Not Arrived'
+    },
+    checkedInAt: {
+      type: Date,
+      default: null
     },
     estimatedWaitMins: {
       type: Number,

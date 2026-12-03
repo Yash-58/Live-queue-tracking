@@ -36,7 +36,11 @@ import {
   ArrowRight,
   Crown,
   BadgeCheck,
-  XCircle
+  XCircle,
+  QrCode,
+  AlertTriangle,
+  Activity,
+  Zap
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -73,11 +77,14 @@ export const AdminDashboard = () => {
     switchRole,
     switchHospitalAdminUser,
     hospitalAdmins,
-    activeHospitalAdminId
+    activeHospitalAdminId,
+    predictSmartWaitTime,
+    checkInAppointmentByQR
   } = useApp();
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [qrAdminInput, setQrAdminInput] = useState('');
 
   // All useState hooks MUST be defined before any conditional returns
   const [aptFilter, setAptFilter] = useState('All');
@@ -230,6 +237,45 @@ export const AdminDashboard = () => {
   }
 
   // Safe Analytics Data
+  const departmentCrowdStats = (departments || []).map(dept => {
+    const deptApts = (appointments || []).filter(a => a.department === dept.name);
+    const waitingList = deptApts.filter(a => a.status === 'Waiting');
+    const inConsult = deptApts.filter(a => a.status === 'In Consultation');
+    const checkedIn = deptApts.filter(a => a.checkInStatus === 'Checked-In');
+    const emergencyCount = waitingList.filter(a => a.priority === 'Emergency').length;
+    const deptDocs = (doctors || []).filter(d => d.department === dept.name);
+    const activeCapacity = Math.max(1, deptDocs.length * 4);
+    const loadPercent = Math.min(100, Math.round((waitingList.length / activeCapacity) * 100));
+    const congestionStatus =
+      loadPercent >= 75 || waitingList.length >= 4
+        ? 'Overcrowded'
+        : loadPercent >= 40 || waitingList.length >= 2
+        ? 'Moderate'
+        : 'Normal';
+
+    const prediction = predictSmartWaitTime
+      ? predictSmartWaitTime(waitingList, null, dept.name)
+      : { rangeText: `${waitingList.length * 8} mins`, estimatedMins: waitingList.length * 8 };
+
+    return {
+      id: dept.id,
+      name: dept.name,
+      room: dept.room,
+      head: dept.head,
+      waitingCount: waitingList.length,
+      inConsultCount: inConsult.length,
+      checkedInCount: checkedIn.length,
+      emergencyCount,
+      doctorsCount: deptDocs.length || 1,
+      capacity: activeCapacity,
+      loadPercent,
+      congestionStatus,
+      predictedWait: prediction.rangeText
+    };
+  });
+
+  const overcrowdedDepts = departmentCrowdStats.filter(d => d.congestionStatus === 'Overcrowded');
+
   const hourlyData = analyticsData?.hourlyAppointments || [
     { time: '12 AM', appointments: 12 },
     { time: '4 AM', appointments: 8 },
@@ -389,23 +435,29 @@ export const AdminDashboard = () => {
           <div className="bg-white p-2 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-1.5 overflow-x-auto text-xs font-semibold">
             {[
               { id: 'dashboard', label: '1. Admin Dashboard' },
-              { id: 'doctors', label: '2. Manage Doctors' },
-              { id: 'departments', label: '3. Manage Departments' },
-              { id: 'appointments', label: '4. Appointments Management' },
-              { id: 'patients', label: '5. Patients List' },
-              { id: 'reports', label: '6. Reports & Analytics' },
-              { id: 'settings', label: '7. Settings' }
+              { id: 'crowd-monitor', label: '2. Crowd & Dept Monitor', badge: overcrowdedDepts.length },
+              { id: 'doctors', label: '3. Manage Doctors' },
+              { id: 'departments', label: '4. Manage Departments' },
+              { id: 'appointments', label: '5. Appointments Management' },
+              { id: 'patients', label: '6. Patients List' },
+              { id: 'reports', label: '7. Reports & Analytics' },
+              { id: 'settings', label: '8. Settings' }
             ].map(tab => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3.5 py-2 rounded-xl whitespace-nowrap transition-all ${
+                className={`px-3.5 py-2 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5 ${
                   activeTab === tab.id
                     ? 'bg-purple-600 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-red-500 text-white animate-pulse">
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -548,6 +600,225 @@ export const AdminDashboard = () => {
                   </div>
                 </div>
 
+              </div>
+
+              {/* Overcrowded Department Live Alert + Quick Crowd Snapshot */}
+              <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-card space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-purple-600" />
+                      <span>Live Crowd & Department Congestion Monitor</span>
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Real-time OPD waiting load vs doctor capacity across departments.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setActiveTab('crowd-monitor')}
+                    className="text-xs font-bold text-purple-600 hover:underline flex items-center gap-1"
+                  >
+                    <span>Open Full Crowd Monitor</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {overcrowdedDepts.length > 0 && (
+                  <div className="p-4 rounded-2xl bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center flex-shrink-0 animate-pulse">
+                        <AlertTriangle className="w-4 h-4" />
+                      </div>
+                      <div className="text-xs">
+                        <p className="font-bold text-red-900">
+                          Overcrowded Alert: {overcrowdedDepts.map(d => d.name).join(', ')}
+                        </p>
+                        <p className="text-red-700">
+                          High OPD waiting volume detected. Consider assigning an additional doctor or enabling overflow room.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setActiveTab('crowd-monitor')}
+                      className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold whitespace-nowrap"
+                    >
+                      Inspect Crowd
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {departmentCrowdStats.slice(0, 6).map((dept) => (
+                    <div key={dept.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-xs text-slate-800">{dept.name}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          dept.congestionStatus === 'Overcrowded'
+                            ? 'bg-red-100 text-red-700 border border-red-200'
+                            : dept.congestionStatus === 'Moderate'
+                            ? 'bg-amber-100 text-amber-700 border border-amber-200'
+                            : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                        }`}>
+                          {dept.congestionStatus === 'Overcrowded' ? '🔴 Overcrowded' : dept.congestionStatus === 'Moderate' ? '🟡 Moderate' : '🟢 Normal'}
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            dept.congestionStatus === 'Overcrowded' ? 'bg-red-500' : dept.congestionStatus === 'Moderate' ? 'bg-amber-500' : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(8, dept.loadPercent)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>Waiting: <strong className="text-slate-800">{dept.waitingCount}</strong></span>
+                        <span>Wait: <strong className="text-slate-800">{dept.predictedWait}</strong></span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SECTION 1B: FULL CROWD & DEPARTMENT MONITORING + QR RECEPTION DESK */}
+          {activeTab === 'crowd-monitor' && (
+            <div className="space-y-6">
+              {/* Header + QR Reception Check-In Desk */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div className="lg:col-span-2 bg-white rounded-3xl p-6 border border-slate-100 shadow-card space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-xs font-bold uppercase tracking-wider text-purple-600">
+                        Real-Time Congestion Analytics
+                      </span>
+                      <h2 className="text-xl font-black text-slate-900 mt-0.5">
+                        Crowd & Department Monitoring
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Identify overcrowded OPD departments, monitor emergency cases, and track live waiting load.
+                      </p>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-800">
+                      {overcrowdedDepts.length} Overcrowded
+                    </span>
+                  </div>
+
+                  <div className="w-full h-60 pt-2">
+                    <ResponsiveContainer width="100%" height={230}>
+                      <BarChart data={departmentCrowdStats}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                        <XAxis dataKey="name" stroke="#94a3b8" fontSize={11} />
+                        <YAxis stroke="#94a3b8" fontSize={11} />
+                        <Tooltip />
+                        <Bar dataKey="waitingCount" name="Waiting Patients" fill="#7c3aed" radius={[6, 6, 0, 0]} />
+                        <Bar dataKey="capacity" name="Dept Capacity" fill="#cbd5e1" radius={[6, 6, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Reception QR Check-In Desk */}
+                <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-card flex flex-col justify-between space-y-4">
+                  <div>
+                    <div className="flex items-center gap-2 text-emerald-600 text-xs font-bold uppercase tracking-wider">
+                      <QrCode className="w-4 h-4" />
+                      <span>Reception QR Check-In Desk</span>
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-900 mt-1">Verify Patient Arrival</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Scan or enter a patient's QR Check-In Code or Token to confirm physical arrival at the hospital.
+                    </p>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const res = checkInAppointmentByQR(qrAdminInput);
+                        if (res.success) setQrAdminInput('');
+                      }}
+                      className="mt-4 space-y-3"
+                    >
+                      <input
+                        type="text"
+                        value={qrAdminInput}
+                        onChange={(e) => setQrAdminInput(e.target.value)}
+                        placeholder="e.g. A-24 or MQ-CHK-..."
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+                      >
+                        <QrCode className="w-4 h-4" />
+                        <span>Verify QR & Mark Checked-In</span>
+                      </button>
+                    </form>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs flex items-center justify-between">
+                    <span className="text-slate-500">Checked-In Today:</span>
+                    <span className="font-black text-emerald-700">
+                      {(appointments || []).filter(a => a.checkInStatus === 'Checked-In').length} Patients
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Department Breakdown Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {departmentCrowdStats.map((dept) => (
+                  <div
+                    key={dept.id}
+                    className={`bg-white rounded-3xl p-5 border shadow-card space-y-4 ${
+                      dept.congestionStatus === 'Overcrowded'
+                        ? 'border-red-300 ring-2 ring-red-500/15'
+                        : 'border-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="font-bold text-slate-900 text-sm">{dept.name}</h4>
+                        <span className="text-[11px] text-slate-400">{dept.room} • Head: {dept.head}</span>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                        dept.congestionStatus === 'Overcrowded'
+                          ? 'bg-red-100 text-red-700 border border-red-200'
+                          : dept.congestionStatus === 'Moderate'
+                          ? 'bg-amber-100 text-amber-700 border border-amber-200'
+                          : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                      }`}>
+                        {dept.congestionStatus} ({dept.loadPercent}%)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                      <div className="p-2 bg-slate-50 rounded-xl">
+                        <span className="text-[10px] text-slate-400 block font-bold uppercase">Waiting</span>
+                        <span className="font-black text-slate-800 text-sm">{dept.waitingCount}</span>
+                      </div>
+                      <div className="p-2 bg-slate-50 rounded-xl">
+                        <span className="text-[10px] text-slate-400 block font-bold uppercase">QR Arrived</span>
+                        <span className="font-black text-emerald-700 text-sm">{dept.checkedInCount}</span>
+                      </div>
+                      <div className="p-2 bg-slate-50 rounded-xl">
+                        <span className="text-[10px] text-slate-400 block font-bold uppercase">Emergency</span>
+                        <span className="font-black text-red-600 text-sm">{dept.emergencyCount}</span>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                      <span className="text-slate-500">Smart Est. Wait: <strong className="text-slate-800">{dept.predictedWait}</strong></span>
+                      {dept.congestionStatus === 'Overcrowded' && (
+                        <button
+                          onClick={() => addToast(`Backup doctor alert sent for ${dept.name} OPD!`, 'info')}
+                          className="text-[11px] font-bold text-red-600 hover:underline"
+                        >
+                          Deploy Backup →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
